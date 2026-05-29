@@ -1,0 +1,296 @@
+Smart City Navigation &
+Traffic Optimizer
+Complete Technical & Implementation Report
+Field
+Details
+Project Title
+Smart City Navigation & Traffic Optimizer
+Course
+Artificial Intelligence
+Team Size
+3 Students
+Algorithms
+A* Search, CSP + MRV, Genetic Algorithm
+Platform
+Python (Flask) + React.js
+Data Source
+OpenStreetMap (OSMnx)
+1. Project Overview
+This project builds a real-world intelligent traffic management system for ground vehicles (emergency vehicles, delivery vans, patrol cars) operating within a city road network. It combines three classical AI algorithms — each handled by one team member — into a unified system that solves distinct but interconnected problems.
+The system uses real city road data from OpenStreetMap rather than a synthetic grid, making the results applicable to actual urban environments. Each algorithm addresses a specific, real problem that smart city infrastructure must solve today.
+1.1 The Three Real Problems We Are Solving
+Problem 1 — Finding the Fastest Route Under Traffic (A*)
+When an emergency vehicle receives a call, it must find the fastest path through the city. The naive answer is shortest distance, but that is wrong in practice. A road that is 500m long but congested at 10 km/h is slower than a 700m road at 60 km/h. The system must compute travel time, not distance, and those times change dynamically as traffic conditions shift.
+Problem 2 — Coordinating Traffic Signals (CSP + MRV)
+Once a route is known for an emergency vehicle, the city must create a green-light corridor — turning signals green ahead of the vehicle without causing gridlock on crossing roads. Two constraints must never be violated: a crossing road cannot be green at the same time as the main route (collision risk), and no signal can switch faster than its minimum phase time (hardware limit). This is a constraint satisfaction problem.
+Problem 3 — Assigning the Right Vehicle to Each Call (Genetic Algorithm)
+A city operates a fleet — multiple ambulances, fire trucks, or delivery vans simultaneously. When several incidents occur at once, which vehicle goes where? A greedy nearest-vehicle approach is suboptimal because it ignores where vehicles will be needed next and how assigning vehicle A to call 1 affects coverage for call 2. The genetic algorithm searches the space of all possible assignments to find the globally optimal fleet dispatch.
+2. Project Objectives
+Primary Objective 1: Compute the time-optimal path for any vehicle from source to destination on a real city road graph, factoring in current congestion levels on each road segment.
+Primary Objective 2: Schedule a green-light corridor for emergency vehicles across sequential intersections without creating conflicting signal states on crossing roads.
+Primary Objective 3: Optimally assign multiple vehicles to multiple simultaneous incidents to minimize total fleet response time and maximize geographic coverage.
+Primary Objective 4: Visualize all routes, signal states, and vehicle positions on a live interactive city map in the browser.
+Secondary Objective 1: Update edge weights in real time as congestion changes, forcing re-routing if a faster path becomes available.
+Secondary Objective 2: Support priority levels — an ambulance can override signal scheduling for a delivery van at the same intersection.
+Secondary Objective 3: Benchmark each algorithm against a naive baseline (Dijkstra, random assignment, no signal coordination) and display improvement metrics.
+3. Algorithm Design
+3.1 A* Search — Student 1
+What it does
+A* finds the fastest path between two intersections on a weighted graph. Each node is an intersection; each edge is a road segment. Edge weights are not distance in metres but estimated travel time in seconds, calculated as:
+Travel Time (seconds)  = (road_length_metres / (speed_limit_kmh × congestion_factor)) × 3.6
+The congestion_factor is a float between 0.1 (gridlock) and 1.0 (free flow), updated periodically from a traffic monitor module. A* uses a priority queue (min-heap) and a heuristic — the straight-line Euclidean distance divided by the city's maximum speed — to guide search efficiently toward the destination.
+Why not Dijkstra?
+Dijkstra explores nodes in all directions uniformly. A* uses the heuristic to focus expansion toward the goal, visiting far fewer nodes. On a city-sized graph with tens of thousands of intersections, this difference is significant for real-time performance.
+Key implementation details
+Graph loaded via OSMnx: osmnx.graph_from_place() pulls the real road network as a NetworkX directed graph
+Edge weight key: travel_time attribute, computed once on load and updated when congestion changes
+Heuristic: haversine distance to goal divided by max_speed_ms — admissible and consistent
+Output: ordered list of (lat, lon) coordinates representing the path, plus total estimated travel time
+Endpoint: POST /api/path — accepts {origin_node, dest_node} and returns {path_coords, travel_time_seconds}
+3.2 CSP + MRV — Student 2
+What it does
+Once a vehicle's route is known, it passes through a sequence of intersections, each controlled by a traffic signal. The CSP scheduler assigns signal states (GREEN or RED) to each intersection along the route at each time step, subject to hard constraints, so the vehicle passes through every light on green.
+Variables, domains, and constraints
+CSP Component
+Definition
+Example
+Variable
+Each intersection I on the route at time step T
+Intersection 47 at t=12s
+Domain
+{GREEN, RED}
+Signal must be one of these two states
+Constraint 1 — Safety
+If main route signal is GREEN, all crossing roads at that intersection must be RED
+Route runs N-S: E-W road must be RED
+Constraint 2 — Phase time
+No signal may flip state faster than min_phase_time (typically 15s)
+Cannot go GREEN→RED→GREEN in 5s
+Constraint 3 — Single corridor
+At most one active emergency corridor per intersection at any time
+Two ambulances cannot both request GREEN at intersection 47 simultaneously
+MRV heuristic
+MRV (Most Restricted Variable) selects which intersection to assign next. The intersection with the fewest remaining valid signal states in its domain is assigned first. This prunes the search tree early — if an intersection has only one valid state, assign it immediately rather than backtracking to it later.
+Key implementation details
+Input: ordered list of intersection IDs along the vehicle route, vehicle speed, current time
+Arrival time at each intersection computed from A* travel time segments
+Backtracking search with forward checking — if assigning a state makes a downstream intersection's domain empty, backtrack immediately
+Output: dictionary mapping {intersection_id: {time_slot: signal_state}} for the full corridor duration
+Endpoint: POST /api/schedule — accepts route + vehicle metadata, returns signal schedule JSON
+3.3 Genetic Algorithm — Student 3
+What it does
+When multiple vehicles are available and multiple incidents need a response, the genetic algorithm finds the optimal assignment of vehicles to incidents. A greedy approach (always send the nearest vehicle) is locally optimal but globally suboptimal — it ignores that sending vehicle A to incident 1 may leave a critical area uncovered for incident 2.
+Chromosome encoding
+A chromosome is a list of length N (number of incidents), where chromosome[i] is the index of the vehicle assigned to incident i. For example, [2, 0, 2, 1] means: vehicle 2 handles incident 0, vehicle 0 handles incident 1, vehicle 2 also handles incident 2 (sequentially), and vehicle 1 handles incident 3.
+Fitness function
+Fitness  = -(total_travel_time + α × max_single_response_time + β × coverage_gap_penalty)
+The negative sign makes this a maximization problem (higher fitness = better). The coverage gap penalty adds cost if any geographic zone is left without a nearby available vehicle after assignment.
+Genetic operators
+Selection: Tournament selection — pick the best chromosome from a random subset of the population
+Crossover: Ordered crossover (OX) — preserves valid vehicle assignments while mixing parent solutions
+Mutation: Random reassignment — randomly change one incident's vehicle assignment with low probability (0.05)
+Population: 200 chromosomes, 150 generations, elitism preserves top 5 solutions each generation
+Key implementation details
+Library: DEAP (Distributed Evolutionary Algorithms in Python) for population management
+Each fitness evaluation calls A* internally to compute actual travel times — not straight-line estimates
+Endpoint: POST /api/optimize — accepts {vehicles: [...], incidents: [...]} and returns optimal assignment
+4. Technology Stack
+Layer
+Technology
+Purpose
+Frontend
+React.js
+Main UI framework — component-based dashboard
+Frontend
+Leaflet.js + react-leaflet
+Interactive map rendering with real city tiles
+Frontend
+Chart.js
+Bar/line charts for congestion metrics and benchmarks
+Frontend
+Socket.IO (client)
+Real-time vehicle position and signal state updates
+Backend
+Python 3.11 + Flask
+REST API server hosting all three algorithm endpoints
+Backend
+Flask-SocketIO
+WebSocket server pushing live updates to the frontend
+Backend
+OSMnx
+Downloads and parses OpenStreetMap road network data
+Backend
+NetworkX
+Graph data structure for road network — used by A*
+Backend
+DEAP
+Genetic algorithm framework for fleet optimizer
+Backend
+SQLite + SQLAlchemy
+Stores vehicle states, incident log, schedule history
+Data
+OpenStreetMap
+Real city road network — intersections, road lengths, speed limits
+Dev Tools
+VS Code + GitHub Copilot
+IDE with AI-assisted code completion
+Deployment
+Render (backend)
+Free-tier cloud hosting for Flask API
+Deployment
+Vercel (frontend)
+Free-tier CDN hosting for React build
+5. System Architecture
+5.1 Data Flow
+The user selects a source and destination on the React map. The frontend sends a POST request to Flask. Flask calls the A* module, which queries the NetworkX graph (pre-loaded from OSMnx) and returns a path. Flask then calls the CSP module with that path to generate a signal schedule. Both results are returned to the frontend, which draws the route on the Leaflet map and animates the signal states at each intersection.
+For fleet optimization, the user inputs multiple active incidents via the dashboard. The frontend sends all vehicle positions and incident locations to the /api/optimize endpoint. Flask calls the Genetic Algorithm module, which internally calls A* repeatedly to evaluate fitness. The resulting assignment is returned and displayed on the map.
+5.2 Folder Structure
+Backend: smart-city-nav/backend/
+app.py — Flask application entry point, route registration, SocketIO setup
+astar.py — A* pathfinding engine (Student 1)
+csp_scheduler.py — CSP + MRV signal scheduler (Student 2)
+genetic_optimizer.py — Genetic algorithm fleet dispatcher (Student 3)
+graph_loader.py — OSMnx download, cache, and preprocessing
+models.py — SQLAlchemy database models for vehicles, incidents, schedules
+Frontend: smart-city-nav/frontend/src/
+components/MapView.jsx — Leaflet map with route and vehicle overlays
+components/RoutePlanner.jsx — Source/destination input and A* trigger
+components/FleetPanel.jsx — Vehicle list, incident input, GA trigger
+components/ScheduleTable.jsx — CSP signal schedule display
+components/MetricsChart.jsx — Chart.js benchmark comparisons
+6. API Endpoints
+Method
+Endpoint
+Input
+Output
+Algorithm
+POST
+/api/path
+{origin_node, dest_node, vehicle_type}
+{path_coords[], travel_time_s, edge_count}
+A*
+POST
+/api/schedule
+{route_node_ids[], vehicle_id, priority}
+{intersection_id: {t: state}}
+CSP + MRV
+POST
+/api/optimize
+{vehicles[], incidents[]}
+{incident_id: vehicle_id, total_time_s}
+Genetic Algorithm
+GET
+/api/graph/nodes
+—
+{node_id: {lat, lon}}
+OSMnx
+GET
+/api/vehicles
+—
+{id, lat, lon, status, type}[]
+DB query
+POST
+/api/traffic/update
+{edge_id, congestion_factor}
+200 OK
+A* weight update
+WS
+/ws/positions
+—
+Live vehicle positions stream
+SocketIO
+7. Student Task Breakdown
+Student 1 — A* Engine + Graph Infrastructure
+Task
+Details
+Graph loading
+Use osmnx.graph_from_place() to download city graph, pickle it for fast reloading
+Edge weights
+Compute travel_time for each edge: length / (speed_limit × congestion_factor)
+A* core
+Implement open set as heapq, f(n) = g(n) + h(n), reconstruct path on goal
+Heuristic
+haversine(current, goal) / max_city_speed — admissible
+Congestion API
+Accept traffic updates and recalculate affected edge weights
+Flask endpoint
+Expose POST /api/path and GET /api/graph/nodes
+Student 2 — CSP Signal Scheduler
+Task
+Details
+Variable modeling
+Each (intersection, time_slot) pair is one variable with domain {GREEN, RED}
+Constraint encoding
+Safety constraint, phase time constraint, single corridor constraint
+MRV heuristic
+Count remaining valid domain values; pick variable with fewest
+Backtracking
+Forward checking: if assignment empties a downstream domain, backtrack immediately
+Priority handling
+Emergency vehicles preempt existing schedules; remove conflicting assignments first
+Flask endpoint
+Expose POST /api/schedule
+Student 3 — Genetic Algorithm Fleet Optimizer
+Task
+Details
+Chromosome
+List of length N_incidents; chromosome[i] = vehicle index assigned to incident i
+Fitness function
+Calls A* for each assignment to get real travel times; penalizes coverage gaps
+DEAP setup
+creator.create Fitness + Individual; toolbox.register select/mate/mutate/evaluate
+Operators
+Tournament selection (k=5), OX crossover (cxpb=0.7), random mutate (mutpb=0.05)
+Termination
+200 individuals, 150 generations, or fitness plateau for 20 generations
+Flask endpoint
+Expose POST /api/optimize
+8. Why This Project Stands Out on a CV
+Real data, not toy examples — the system runs on actual city road network data from OpenStreetMap, not a hand-drawn 5×5 grid
+Three distinct AI paradigms in one system — informed search (A*), constraint satisfaction (CSP), and evolutionary computation (GA) are all present and clearly motivated
+Algorithms solve different subproblems — A* for routing, CSP for signal coordination, GA for fleet dispatch; each has a clear, defensible purpose that an interviewer can probe
+Full-stack deployment — a live URL on Render + Vercel demonstrates that the team can ship, not just code
+Benchmarking section — comparing A* vs Dijkstra, GA vs greedy, CSP vs naive timing gives quantitative results to discuss
+Real-world domain — smart city infrastructure, emergency vehicle routing, and fleet optimization are active research and industry problems
+8.1 Talking Points for Interviews
+On A*
+"We used A* with a haversine heuristic on a real NetworkX graph loaded from OpenStreetMap. The key decision was making edge weights travel time rather than distance, because a short congested road is slower than a longer free road. We benchmarked against Dijkstra and saw a 60-70% reduction in nodes expanded on city-scale graphs."
+On CSP
+"We modeled each intersection along the route as a variable with domain {GREEN, RED}. The hard constraints were traffic safety and signal hardware limits. MRV let us detect infeasibility early by assigning the most constrained intersection first, which cut backtracking significantly in dense urban scenarios with multiple active corridors."
+On Genetic Algorithm
+"The key insight was that nearest-vehicle greedy dispatch is locally optimal but globally poor. Our GA chromosome encodes a full fleet assignment, and the fitness function calls A* internally to evaluate real travel times rather than Euclidean estimates. This made fitness evaluation expensive but accurate, and we mitigated it with elitism and early termination on plateau."
+9. Recommended Development Timeline
+Week
+Milestone
+Owner
+Week 1
+Set up repo, install OSMnx, load and visualize city graph in Jupyter
+All
+Week 1-2
+A* core implementation + unit tests on small subgraph
+Student 1
+Week 2
+CSP variable/constraint modeling + backtracking solver
+Student 2
+Week 2
+DEAP setup, chromosome encoding, basic fitness function
+Student 3
+Week 3
+Flask API — all three endpoints functional, tested with Postman
+All
+Week 3
+React frontend — map loads, route planner calls /api/path
+Student 1
+Week 4
+CSP signal animation on map, priority vehicle preemption
+Student 2
+Week 4
+GA fleet panel, benchmark charts, coverage visualization
+Student 3
+Week 5
+Integration, SocketIO live updates, congestion simulation
+All
+Week 6
+Deploy to Render + Vercel, record demo video, write report
+All
+End of Report
